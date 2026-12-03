@@ -5,6 +5,7 @@ Privacy-first automatic sleep logging for Android. This project is under early d
 - [Roadmap](roadmap.md)
 - [Architecture](architecture.md)
 - [Engineering audit](audit.md)
+- [Current implementation](implementation.md)
 - [Privacy](privacy.md)
 
 ## Local documentation
