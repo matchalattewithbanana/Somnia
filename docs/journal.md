@@ -6,6 +6,6 @@ Add, edit, remove, accept and dismiss are transactional commands. Edit/remove an
 
 The journal and review queue are derived together from a transactional snapshot. User records are durable even after classification retention expires. Removing an entry is not physical erasure of underlying provider data; full erasure, undo/suppression management, import/export and merge/split remain planned. There is no adaptive model training yet.
 
-Tests cover manual precedence, replay, adjacency and candidate dismissal. Android migration and transaction tests are written but not yet run.
+Tests cover manual precedence, replay, adjacency and candidate dismissal. A standalone Kotlin harness compiled local copies of the domain source and passed six targeted checks plus 1,000 randomized scenarios (three assertions per scenario). This does not verify the Android or Room integration. Android migration and transaction tests are written but not yet run.
 
 See [privacy](privacy.md), [inference](inference.md) and [roadmap](roadmap.md).
