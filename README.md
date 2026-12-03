@@ -12,6 +12,6 @@ gradle :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
 A manually triggered GitHub Actions verification workflow is also provided. No release is published.
 
 ## Current scope
-Opt-in automatic session logging, local persistence, exact-event deduplication, registration recovery after reboot, and a basic history UI. Google Play services is required. Sleep estimates may arrive hours after waking; no live or nap detection is claimed yet.
+Opt-in automatic session logging, Room persistence, transactional ingestion, conflict-aware history, reactive UI and subscription recovery. Google Play services is required. Sleep estimates may arrive hours after waking; no live or nap detection is claimed yet.
 
-See [roadmap](docs/roadmap.md) and [privacy](docs/privacy.md).
+See [implementation](docs/implementation.md), [roadmap](docs/roadmap.md) and [privacy](docs/privacy.md).
