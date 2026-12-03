@@ -1,0 +1,47 @@
+package app.somnia.sleep.tracking
+
+import androidx.room.Room
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class SleepStoreTest {
+    @Test fun repeatedBatchesAreIdempotentAndRetainConflicts() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Room.inMemoryDatabaseBuilder(context, SomniaDatabase::class.java).build()
+        try {
+            val store = SleepStore(db)
+            val now = System.currentTimeMillis()
+            val old = SleepSession(now - 10000, now - 1000, true)
+            val revised = SleepSession(now - 9000, now - 2000, false)
+            val sample = SampleRow(now - 1000, 80, 1, 2)
+            val batch = SleepBatch(listOf(old, revised), listOf(sample), true, false, now)
+            store.ingest(batch)
+            store.ingest(batch)
+            assertEquals(2, db.sleepDao().segments().first().size)
+            assertEquals(listOf(sample), db.sleepDao().samples())
+            assertEquals(ReconciledHistory(listOf(revised), 1), store.history.first())
+            assertEquals(now, store.delivery.first()!!.lastNotDetected!!)
+        } finally { db.close() }
+    }
+    @Test fun migratesExistingSqliteHistoryWithoutDeletion() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "somnia-migration-test.db"
+        context.deleteDatabase(name)
+        context.openOrCreateDatabase(name, 0, null).use { legacy ->
+            legacy.execSQL("CREATE TABLE sessions (start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, incomplete INTEGER NOT NULL, PRIMARY KEY(start_ms,end_ms), CHECK(end_ms > start_ms))")
+            legacy.execSQL("INSERT INTO sessions VALUES (1000,2000,1)")
+            legacy.version = 1
+        }
+        val db = Room.databaseBuilder(context, SomniaDatabase::class.java, name)
+            .addMigrations(SomniaDatabase.MIGRATION_1_2).build()
+        try {
+            assertEquals(listOf(SleepSession(1000, 2000, true)), SleepStore(db).history.first().sessions)
+        } finally { db.close(); context.deleteDatabase(name) }
+    }
+}
