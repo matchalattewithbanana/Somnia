@@ -8,6 +8,7 @@ Privacy-first automatic sleep logging for Android. This project is under early d
 - [Current implementation](implementation.md)
 - [Experimental sleep inference](inference.md)
 - [Journal and corrections](journal.md)
+- [Phone-only tracking](phone-tracking.md)
 - [Privacy](privacy.md)
 
 ## Local documentation
