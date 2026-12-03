@@ -1,7 +1,7 @@
 package app.somnia.sleep
 
-import android.content.Context
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -23,6 +23,7 @@ internal fun DataScreen(store: SleepStore, onBack: () -> Unit) {
     var message by remember { mutableStateOf<String?>(null) }
     var pendingImport by remember { mutableStateOf<Uri?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
+    BackHandler { if (!busy) onBack() }
 
     fun run(action: suspend () -> String) {
         if (busy) return
