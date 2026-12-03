@@ -15,6 +15,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.somnia.sleep.tracking.*
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -31,24 +33,70 @@ class MainActivity : ComponentActivity() {
             val colors = if (androidx.compose.foundation.isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
             MaterialTheme(colorScheme = colors) {
                 val tracking by SleepTracking.state.collectAsStateWithLifecycle()
-                val history by store.history.collectAsStateWithLifecycle(ReconciledHistory(emptyList(), 0))
+                val journal by store.journal.collectAsStateWithLifecycle(JournalSnapshot(emptyList(), emptyList(), 0))
                 val delivery by store.delivery.collectAsStateWithLifecycle(null)
-                val candidates by store.candidates.collectAsStateWithLifecycle(emptyList())
+                val scope = rememberCoroutineScope()
+                var busy by remember { mutableStateOf(false) }
+                var failure by remember { mutableStateOf<String?>(null) }
+                var editor by remember { mutableStateOf<SleepInterval?>(null) }
+                var editing by remember { mutableStateOf<JournalEntry?>(null) }
+                var confirmation by remember { mutableStateOf<JournalCommand?>(null) }
+                fun submit(command: JournalCommand) {
+                    if (busy) return
+                    busy = true
+                    scope.launch {
+                        try { store.apply(command); editor = null; editing = null }
+                        catch (e: CancellationException) { throw e }
+                        catch (e: IllegalArgumentException) { failure = e.message ?: "Could not save." }
+                        catch (_: Exception) { failure = "Could not save your change." }
+                        finally { busy = false }
+                    }
+                }
                 val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
                     if (granted) SleepTracking.setEnabled(applicationContext, true)
                 }
-                JournalScreen(tracking, history, delivery, candidates, onEnable = {
+                JournalScreen(tracking, journal, delivery, busy, onEnable = {
                     if (SleepTracking.permitted(this)) SleepTracking.setEnabled(applicationContext, true)
                     else permission.launch(Manifest.permission.ACTIVITY_RECOGNITION)
-                }, onDisable = { SleepTracking.setEnabled(applicationContext, false) })
+                }, onDisable = { SleepTracking.setEnabled(applicationContext, false) },
+                    onAdd = {
+                        editing = null
+                        val end = System.currentTimeMillis() / 60000 * 60000
+                        editor = SleepInterval(end - 8 * 3600000L, end)
+                    }, onEdit = { editing = it; editor = it.interval },
+                    onCommand = { command ->
+                        when (command) {
+                            is JournalCommand.Delete, is JournalCommand.Dismiss -> confirmation = command
+                            else -> submit(command)
+                        }
+                    })
+                editor?.let { initial ->
+                    JournalEditor(initial, editing != null, onClose = { if (!busy) { editor = null; editing = null } },
+                        onSave = { interval ->
+                            submit(editing?.let { JournalCommand.Edit(it, interval) } ?: JournalCommand.Add(interval))
+                        })
+                }
+                confirmation?.let { command ->
+                    AlertDialog(onDismissRequest = { confirmation = null },
+                        title = { Text(if (command is JournalCommand.Delete) "Remove sleep?" else "Dismiss estimate?") },
+                        text = { Text("Automatic estimates overlapping this interval will stay hidden, including later provider updates. Raw evidence is retained. You can still add sleep manually.") },
+                        confirmButton = { TextButton(onClick = { confirmation = null; submit(command) }) { Text("Confirm") } },
+                        dismissButton = { TextButton(onClick = { confirmation = null }) { Text("Cancel") } })
+                }
+                failure?.let { message ->
+                    AlertDialog(onDismissRequest = { failure = null }, title = { Text("Unable to save") },
+                        text = { Text(message) }, confirmButton = { TextButton(onClick = { failure = null }) { Text("OK") } })
+                }
             }
         }
     }
 }
 
 @Composable
-private fun JournalScreen(tracking: TrackingState, history: ReconciledHistory, delivery: DeliveryRow?,
-    candidates: List<SleepCandidate>, onEnable: () -> Unit, onDisable: () -> Unit) {
+private fun JournalScreen(tracking: TrackingState, journal: JournalSnapshot, delivery: DeliveryRow?,
+    busy: Boolean, onEnable: () -> Unit, onDisable: () -> Unit,
+    onAdd: () -> Unit, onEdit: (JournalEntry) -> Unit, onCommand: (JournalCommand) -> Unit) {
+    val candidates = journal.candidates
     val date = DateTimeFormatter.ofPattern("MMM d, HH:mm").withZone(ZoneId.systemDefault())
     Scaffold { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(20.dp),
@@ -56,6 +104,7 @@ private fun JournalScreen(tracking: TrackingState, history: ReconciledHistory, d
             item {
                 Text("Somnia", style = MaterialTheme.typography.headlineLarge)
                 Text("Your automatic sleep journal")
+                Button(enabled = !busy, onClick = onAdd) { Text("Add sleep") }
             }
             item {
                 Card(Modifier.fillMaxWidth()) {
@@ -94,22 +143,35 @@ private fun JournalScreen(tracking: TrackingState, history: ReconciledHistory, d
                             Text(if (candidate.shortEpisode) "Possible short sleep / nap" else "Possible sleep")
                             Text("${minutes / 60}h ${minutes % 60}m")
                             Text("${date.format(Instant.ofEpochMilli(candidate.start))} — ${date.format(Instant.ofEpochMilli(candidate.end))}")
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(enabled = !busy, onClick = { onCommand(JournalCommand.Accept(candidate)) }) { Text("Accept") }
+                                TextButton(enabled = !busy, onClick = { onCommand(JournalCommand.Dismiss(candidate)) }) { Text("Dismiss") }
+                            }
                         }
                     }
                 }
             }
             item { Text("Sleep history", style = MaterialTheme.typography.titleLarge) }
-            if (history.conflictingEstimates > 0) item {
-                Text("${history.conflictingEstimates} overlapping estimates retained; the journal shows only non-overlapping selections.")
+            if (journal.conflicts > 0) item {
+                Text("${journal.conflicts} overlapping estimates retained; the journal shows only non-overlapping selections.")
             }
-            if (history.sessions.isEmpty()) item { Text("No recorded sleep yet.") }
-            items(history.sessions, key = { "${it.start}:${it.end}" }) { session ->
+            if (journal.entries.isEmpty()) item { Text("No recorded sleep yet.") }
+            items(journal.entries, key = { it.id }) { session ->
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp)) {
                         val minutes = session.durationMillis / 60000
                         Text("${minutes / 60}h ${minutes % 60}m", style = MaterialTheme.typography.headlineSmall)
-                        Text("${date.format(Instant.ofEpochMilli(session.start))} — ${date.format(Instant.ofEpochMilli(session.end))}")
-                        Text(if (session.incomplete) "Estimated · missing data" else "Estimated · device sensors")
+                        Text("${date.format(Instant.ofEpochMilli(session.interval.start))} — ${date.format(Instant.ofEpochMilli(session.interval.end))}")
+                        Text(when (session.source) {
+                            ManualSource.MANUAL -> "Manually logged"
+                            ManualSource.CORRECTED -> "User corrected"
+                            ManualSource.ACCEPTED -> "User accepted estimate"
+                            null -> if (session.incomplete) "Estimated · missing data" else "Estimated · device sensors"
+                        })
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(enabled = !busy, onClick = { onEdit(session) }) { Text("Edit") }
+                            TextButton(enabled = !busy, onClick = { onCommand(JournalCommand.Delete(session)) }) { Text("Remove") }
+                        }
                     }
                 }
             }
