@@ -10,6 +10,7 @@ Privacy-first automatic sleep logging for Android. This project is under early d
 - [Journal and corrections](journal.md)
 - [Phone-only tracking](phone-tracking.md)
 - [Statistics and goals](statistics.md)
+- [Data portability and history reset](data-portability.md)
 - [Privacy](privacy.md)
 
 ## Local documentation
