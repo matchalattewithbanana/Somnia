@@ -23,9 +23,11 @@ class SleepStoreTest {
             val batch = SleepBatch(listOf(old, revised), listOf(sample), true, false, now)
             store.ingest(batch)
             store.ingest(batch)
-            assertEquals(2, db.sleepDao().segments().first().size)
+            assertEquals(2, db.sleepDao().readSegments().size)
             assertEquals(listOf(sample), db.sleepDao().samples())
-            assertEquals(ReconciledHistory(listOf(revised), 1), store.history.first())
+            val journal = store.journal.first()
+            assertEquals(SleepInterval(revised.start, revised.end), journal.entries.single().interval)
+            assertEquals(1, journal.conflicts)
             assertEquals(now, store.delivery.first()!!.lastNotDetected!!)
         } finally { db.close() }
     }
@@ -60,7 +62,9 @@ class SleepStoreTest {
         val db = Room.databaseBuilder(context, SomniaDatabase::class.java, name)
             .addMigrations(SomniaDatabase.MIGRATION_1_2, SomniaDatabase.MIGRATION_2_3).build()
         try {
-            assertEquals(listOf(SleepSession(1000, 2000, true)), SleepStore(db).history.first().sessions)
+            val entry = SleepStore(db).journal.first().entries.single()
+            assertEquals(SleepInterval(1000, 2000), entry.interval)
+            assertTrue(entry.incomplete)
         } finally { db.close(); context.deleteDatabase(name) }
     }
 }
