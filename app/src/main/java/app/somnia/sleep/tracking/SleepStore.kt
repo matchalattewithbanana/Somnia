@@ -6,6 +6,9 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.Dispatchers
 
 // Keep every distinct segment as evidence, not as a canonical projection.
 @Entity(tableName = "sessions", primaryKeys = ["start_ms", "end_ms"],
@@ -41,6 +44,8 @@ interface SleepDao {
     suspend fun writeDelivery(row: DeliveryRow)
     @Query("SELECT * FROM samples ORDER BY timestamp ASC")
     suspend fun samples(): List<SampleRow>
+    @Query("SELECT * FROM samples ORDER BY timestamp ASC")
+    fun observeSamples(): Flow<List<SampleRow>>
 }
 @Database(entities = [SegmentRow::class, SampleRow::class, DeliveryRow::class],
     version = 2, exportSchema = true)
@@ -70,6 +75,13 @@ class SleepStore(private val db: SomniaDatabase) {
     val history: Flow<ReconciledHistory> = dao.segments().map { rows ->
         reconcileSessions(rows.map { SleepSession(it.start, it.end, it.incomplete) })
     }
+    // Candidates are a separate, disposable review projection, never journal totals.
+    val candidates: Flow<List<SleepCandidate>> = combine(dao.observeSamples(), dao.segments()) { samples, segments ->
+        uncoveredCandidates(
+            inferSleepCandidates(samples.map { ConfidenceSample(it.timestamp, it.confidence) }),
+            segments.map { SleepSession(it.start, it.end, it.incomplete) }
+        )
+    }.flowOn(Dispatchers.Default)
     val delivery = dao.delivery()
     suspend fun ingest(batch: SleepBatch) = db.withTransaction {
         for (s in batch.segments) {
