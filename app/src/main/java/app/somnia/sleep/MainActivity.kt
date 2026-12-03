@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.somnia.sleep.tracking.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 import java.time.Instant
 import java.time.ZoneId
@@ -52,6 +53,13 @@ class MainActivity : ComponentActivity() {
                 var showStatistics by rememberSaveable { mutableStateOf(false) }
                 BackHandler(enabled = showStatistics) { showStatistics = false }
                 if (showStatistics) {
+                    LaunchedEffect(journal.entries) {
+                        while (true) {
+                            reportNow = System.currentTimeMillis()
+                            reportZone = ZoneId.systemDefault()
+                            delay(60_000)
+                        }
+                    }
                     StatisticsScreen(journal.entries, goalMinutes, onGoal = { minutes ->
                         preferences.edit().putInt("goal_minutes", minutes).apply()
                         goalMinutes = minutes
