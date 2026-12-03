@@ -6,9 +6,9 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.Dispatchers
+import java.util.UUID
 
 // Keep every distinct segment as evidence, not as a canonical projection.
 @Entity(tableName = "sessions", primaryKeys = ["start_ms", "end_ms"],
@@ -23,6 +23,13 @@ data class SampleRow(val timestamp: Long, val confidence: Int, val motion: Int, 
 @Entity(tableName = "diagnostics")
 data class DeliveryRow(@PrimaryKey val id: Int = 1, val received: Long,
     val lastNotDetected: Long?, val lastInvalid: Long?)
+
+@Entity(tableName = "manual_sessions", indices = [Index(value = ["end"])])
+data class ManualRow(@PrimaryKey val id: String, val start: Long, val end: Long, val source: String) {
+    fun domain() = ManualSession(id, SleepInterval(start, end), ManualSource.valueOf(source))
+}
+@Entity(tableName = "suppressed_intervals", primaryKeys = ["start", "end"])
+data class SuppressedRow(val start: Long, val end: Long)
 
 @Dao
 interface SleepDao {
@@ -44,11 +51,21 @@ interface SleepDao {
     suspend fun writeDelivery(row: DeliveryRow)
     @Query("SELECT * FROM samples ORDER BY timestamp ASC")
     suspend fun samples(): List<SampleRow>
-    @Query("SELECT * FROM samples ORDER BY timestamp ASC")
-    fun observeSamples(): Flow<List<SampleRow>>
+    @Query("SELECT * FROM sessions ORDER BY end_ms DESC")
+    suspend fun readSegments(): List<SegmentRow>
+    @Query("SELECT * FROM manual_sessions")
+    suspend fun manualRows(): List<ManualRow>
+    @Query("SELECT * FROM suppressed_intervals")
+    suspend fun suppressedRows(): List<SuppressedRow>
+    @Upsert
+    suspend fun saveManual(row: ManualRow)
+    @Query("DELETE FROM manual_sessions WHERE id=:id")
+    suspend fun deleteManual(id: String)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun suppress(row: SuppressedRow)
 }
-@Database(entities = [SegmentRow::class, SampleRow::class, DeliveryRow::class],
-    version = 2, exportSchema = true)
+@Database(entities = [SegmentRow::class, SampleRow::class, DeliveryRow::class, ManualRow::class, SuppressedRow::class],
+    version = 3, exportSchema = true)
 abstract class SomniaDatabase : RoomDatabase() {
     abstract fun sleepDao(): SleepDao
     companion object {
@@ -59,10 +76,17 @@ abstract class SomniaDatabase : RoomDatabase() {
                 db.execSQL("CREATE TABLE IF NOT EXISTS diagnostics (id INTEGER NOT NULL PRIMARY KEY, received INTEGER NOT NULL, lastNotDetected INTEGER, lastInvalid INTEGER)")
             }
         }
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS manual_sessions (id TEXT NOT NULL PRIMARY KEY, start INTEGER NOT NULL, end INTEGER NOT NULL, source TEXT NOT NULL)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_manual_sessions_end ON manual_sessions(end)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS suppressed_intervals (start INTEGER NOT NULL, end INTEGER NOT NULL, PRIMARY KEY(start,end))")
+            }
+        }
         @Volatile private var instance: SomniaDatabase? = null
         fun get(context: Context): SomniaDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, SomniaDatabase::class.java, "somnia.db")
-                .addMigrations(MIGRATION_1_2).build().also { instance = it }
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { instance = it }
         }
     }
 }
@@ -75,13 +99,62 @@ class SleepStore(private val db: SomniaDatabase) {
     val history: Flow<ReconciledHistory> = dao.segments().map { rows ->
         reconcileSessions(rows.map { SleepSession(it.start, it.end, it.incomplete) })
     }
-    // Candidates are a separate, disposable review projection, never journal totals.
-    val candidates: Flow<List<SleepCandidate>> = combine(dao.observeSamples(), dao.segments()) { samples, segments ->
-        uncoveredCandidates(
-            inferSleepCandidates(samples.map { ConfidenceSample(it.timestamp, it.confidence) }),
-            segments.map { SleepSession(it.start, it.end, it.incomplete) }
-        )
-    }.flowOn(Dispatchers.Default)
+    // Read all inputs in one transaction so a user action cannot appear half applied.
+    val journal: Flow<JournalSnapshot> = db.invalidationTracker
+        .createFlow("sessions", "samples", "manual_sessions", "suppressed_intervals")
+        .map { db.withTransaction { readJournal() } }.flowOn(Dispatchers.Default)
+
+    private suspend fun readJournal(): JournalSnapshot = projectJournal(
+        dao.readSegments().map { SleepSession(it.start, it.end, it.incomplete) },
+        dao.samples().map { ConfidenceSample(it.timestamp, it.confidence) },
+        dao.manualRows().map { it.domain() },
+        dao.suppressedRows().map { SleepInterval(it.start, it.end) }
+    )
+
+    /** User decisions are durable, atomic, and checked against current evidence. */
+    suspend fun apply(command: JournalCommand) = db.withTransaction {
+        val snapshot = readJournal()
+        suspend fun suppress(interval: SleepInterval) {
+            dao.suppress(SuppressedRow(interval.start, interval.end))
+        }
+        suspend fun save(interval: SleepInterval, source: ManualSource, existingId: String? = null) {
+            require(SleepSession.from(interval.start, interval.end, false, System.currentTimeMillis()) != null) {
+                "Choose a valid past interval of at most 48 hours."
+            }
+            require(snapshot.entries.none { it.source != null && it.id != existingId && it.interval.overlaps(interval) }) {
+                "This overlaps another user-entered record."
+            }
+            dao.saveManual(ManualRow(existingId ?: UUID.randomUUID().toString(), interval.start, interval.end, source.name))
+        }
+        fun current(entry: JournalEntry) {
+            require(snapshot.entries.contains(entry)) { "This record changed. Open it again." }
+        }
+        fun currentCandidate(candidate: SleepCandidate) {
+            require(snapshot.candidates.contains(candidate)) { "This estimate changed. Review the latest evidence." }
+        }
+        when (command) {
+            is JournalCommand.Add -> save(command.interval, ManualSource.MANUAL)
+            is JournalCommand.Edit -> {
+                current(command.entry)
+                val id = command.entry.id.takeIf { command.entry.source != null }
+                save(command.interval, ManualSource.CORRECTED, id)
+                suppress(command.entry.interval)
+            }
+            is JournalCommand.Delete -> {
+                current(command.entry)
+                suppress(command.entry.interval)
+                if (command.entry.source != null) dao.deleteManual(command.entry.id)
+            }
+            is JournalCommand.Accept -> {
+                currentCandidate(command.candidate)
+                save(command.candidate.interval(), ManualSource.ACCEPTED)
+            }
+            is JournalCommand.Dismiss -> {
+                currentCandidate(command.candidate)
+                suppress(command.candidate.interval())
+            }
+        }
+    }
     val delivery = dao.delivery()
     suspend fun ingest(batch: SleepBatch) = db.withTransaction {
         for (s in batch.segments) {
