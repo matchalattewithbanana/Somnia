@@ -5,6 +5,8 @@ import android.content.Intent
 import android.provider.Settings
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,9 +27,13 @@ import java.time.format.DateTimeFormatter
 
 class MainActivity : ComponentActivity() {
     private var phoneState by mutableStateOf(PhoneTrackingState(false, false, 0))
+    private var reportNow by mutableLongStateOf(System.currentTimeMillis())
+    private var reportZone by mutableStateOf(ZoneId.systemDefault())
     private val store by lazy { SleepStore(applicationContext) }
     override fun onResume() {
         super.onResume()
+        reportNow = System.currentTimeMillis()
+        reportZone = ZoneId.systemDefault()
         SleepTracking.refresh(applicationContext)
         phoneState = PhoneTracking.state(applicationContext)
         PhoneTracking.refresh(applicationContext)
@@ -41,6 +47,16 @@ class MainActivity : ComponentActivity() {
                 val journal by store.journal.collectAsStateWithLifecycle(JournalSnapshot(emptyList(), emptyList(), 0))
                 val delivery by store.delivery.collectAsStateWithLifecycle(null)
                 val scope = rememberCoroutineScope()
+                val preferences = remember { getSharedPreferences("journal_display", MODE_PRIVATE) }
+                var goalMinutes by remember { mutableIntStateOf(preferences.getInt("goal_minutes", 480).coerceIn(240, 720)) }
+                var showStatistics by rememberSaveable { mutableStateOf(false) }
+                BackHandler(enabled = showStatistics) { showStatistics = false }
+                if (showStatistics) {
+                    StatisticsScreen(journal.entries, goalMinutes, onGoal = { minutes ->
+                        preferences.edit().putInt("goal_minutes", minutes).apply()
+                        goalMinutes = minutes
+                    }, onBack = { showStatistics = false }, now = reportNow, zone = reportZone)
+                } else {
                 var busy by remember { mutableStateOf(false) }
                 var failure by remember { mutableStateOf<String?>(null) }
                 var editor by remember { mutableStateOf<SleepInterval?>(null) }
@@ -77,7 +93,11 @@ class MainActivity : ComponentActivity() {
                         try { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
                         catch (_: Exception) { failure = "Usage access settings are unavailable." }
                     },
-                    onAdd = {
+                    onStatistics = {
+                        reportNow = System.currentTimeMillis()
+                        reportZone = ZoneId.systemDefault()
+                        showStatistics = true
+                    }, onAdd = {
                         editing = null
                         val end = System.currentTimeMillis() / 60000 * 60000
                         editor = SleepInterval(end - 8 * 3600000L, end)
@@ -105,6 +125,7 @@ class MainActivity : ComponentActivity() {
                     AlertDialog(onDismissRequest = { failure = null }, title = { Text("Unable to save") },
                         text = { Text(message) }, confirmButton = { TextButton(onClick = { failure = null }) { Text("OK") } })
                 }
+                }
             }
         }
     }
@@ -114,7 +135,7 @@ class MainActivity : ComponentActivity() {
 private fun JournalScreen(tracking: TrackingState, journal: JournalSnapshot, delivery: DeliveryRow?,
     busy: Boolean, onEnable: () -> Unit, onDisable: () -> Unit,
     phoneState: PhoneTrackingState, onPhoneToggle: (Boolean) -> Unit, onPhonePermission: () -> Unit,
-    onAdd: () -> Unit, onEdit: (JournalEntry) -> Unit, onCommand: (JournalCommand) -> Unit) {
+    onStatistics: () -> Unit, onAdd: () -> Unit, onEdit: (JournalEntry) -> Unit, onCommand: (JournalCommand) -> Unit) {
     val candidates = journal.candidates
     val date = DateTimeFormatter.ofPattern("MMM d, HH:mm").withZone(ZoneId.systemDefault())
     Scaffold { padding ->
@@ -123,7 +144,10 @@ private fun JournalScreen(tracking: TrackingState, journal: JournalSnapshot, del
             item {
                 Text("Somnia", style = MaterialTheme.typography.headlineLarge)
                 Text("Your automatic sleep journal")
-                Button(enabled = !busy, onClick = onAdd) { Text("Add sleep") }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(enabled = !busy, onClick = onAdd) { Text("Add sleep") }
+                    OutlinedButton(enabled = !busy, onClick = onStatistics) { Text("Statistics") }
+                }
             }
             item {
                 Card(Modifier.fillMaxWidth()) {
