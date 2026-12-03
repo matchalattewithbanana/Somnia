@@ -1,40 +1,88 @@
 package app.somnia.sleep.tracking
 
-import android.content.ContentValues
 import android.content.Context
-import android.database.sqlite.SQLiteDatabase
-import android.database.sqlite.SQLiteOpenHelper
+import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 
-class SleepStore(context: Context) : SQLiteOpenHelper(context.applicationContext, "somnia.db", null, 1) {
-    override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE sessions (start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, incomplete INTEGER NOT NULL, PRIMARY KEY(start_ms,end_ms), CHECK(end_ms > start_ms))")
-    }
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        error("Missing migration from $oldVersion to $newVersion")
-    }
-    fun record(session: SleepSession) {
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
-            val overlap = db.rawQuery("SELECT 1 FROM sessions WHERE start_ms < ? AND end_ms > ? AND NOT (start_ms = ? AND end_ms = ?) LIMIT 1",
-                arrayOf(session.end.toString(), session.start.toString(), session.start.toString(), session.end.toString())).use { it.moveToFirst() }
-            if (!overlap) {
-                val values = ContentValues().apply {
-                    put("start_ms", session.start)
-                    put("end_ms", session.end)
-                    put("incomplete", if (session.incomplete) 1 else 0)
-                }
-                db.insertWithOnConflict("sessions", null, values, SQLiteDatabase.CONFLICT_IGNORE)
-                if (!session.incomplete) db.execSQL("UPDATE sessions SET incomplete=0 WHERE start_ms=? AND end_ms=?", arrayOf(session.start,session.end))
+// Keep every distinct segment as evidence, not as a canonical projection.
+@Entity(tableName = "sessions", primaryKeys = ["start_ms", "end_ms"],
+    indices = [Index(value = ["end_ms"])])
+data class SegmentRow(
+    @ColumnInfo(name = "start_ms") val start: Long,
+    @ColumnInfo(name = "end_ms") val end: Long,
+    val incomplete: Boolean
+)
+@Entity(tableName = "samples", primaryKeys = ["timestamp", "confidence", "motion", "light"])
+data class SampleRow(val timestamp: Long, val confidence: Int, val motion: Int, val light: Int)
+@Entity(tableName = "diagnostics")
+data class DeliveryRow(@PrimaryKey val id: Int = 1, val received: Long,
+    val lastNotDetected: Long?, val lastInvalid: Long?)
+
+@Dao
+interface SleepDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertSegment(row: SegmentRow)
+    @Query("UPDATE sessions SET incomplete=0 WHERE start_ms=:start AND end_ms=:end")
+    suspend fun markComplete(start: Long, end: Long)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertSamples(rows: List<SampleRow>)
+    @Query("DELETE FROM samples WHERE timestamp < :cutoff")
+    suspend fun pruneSamples(cutoff: Long)
+    @Query("SELECT * FROM sessions ORDER BY end_ms DESC")
+    fun segments(): Flow<List<SegmentRow>>
+    @Query("SELECT * FROM diagnostics WHERE id=1")
+    fun delivery(): Flow<DeliveryRow?>
+    @Query("SELECT * FROM diagnostics WHERE id=1")
+    suspend fun readDelivery(): DeliveryRow?
+    @Upsert
+    suspend fun writeDelivery(row: DeliveryRow)
+    @Query("SELECT * FROM samples ORDER BY timestamp ASC")
+    suspend fun samples(): List<SampleRow>
+}
+@Database(entities = [SegmentRow::class, SampleRow::class, DeliveryRow::class],
+    version = 2, exportSchema = true)
+abstract class SomniaDatabase : RoomDatabase() {
+    abstract fun sleepDao(): SleepDao
+    companion object {
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_sessions_end_ms ON sessions(end_ms)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS samples (timestamp INTEGER NOT NULL, confidence INTEGER NOT NULL, motion INTEGER NOT NULL, light INTEGER NOT NULL, PRIMARY KEY(timestamp,confidence,motion,light))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS diagnostics (id INTEGER NOT NULL PRIMARY KEY, received INTEGER NOT NULL, lastNotDetected INTEGER, lastInvalid INTEGER)")
             }
-            db.setTransactionSuccessful()
-        } finally { db.endTransaction() }
-    }
-    fun recent(): List<SleepSession> = readableDatabase.rawQuery(
-        "SELECT start_ms,end_ms,incomplete FROM sessions ORDER BY end_ms DESC LIMIT 100", null
-    ).use { cursor ->
-        buildList {
-            while (cursor.moveToNext()) add(SleepSession(cursor.getLong(0), cursor.getLong(1), cursor.getInt(2) != 0))
+        }
+        @Volatile private var instance: SomniaDatabase? = null
+        fun get(context: Context): SomniaDatabase = instance ?: synchronized(this) {
+            instance ?: Room.databaseBuilder(context.applicationContext, SomniaDatabase::class.java, "somnia.db")
+                .addMigrations(MIGRATION_1_2).build().also { instance = it }
         }
     }
+}
+data class SleepBatch(val segments: List<SleepSession>, val samples: List<SampleRow>,
+    val notDetected: Boolean, val invalid: Boolean, val received: Long)
+
+class SleepStore(private val db: SomniaDatabase) {
+    constructor(context: Context) : this(SomniaDatabase.get(context))
+    private val dao = db.sleepDao()
+    val history: Flow<ReconciledHistory> = dao.segments().map { rows ->
+        reconcileSessions(rows.map { SleepSession(it.start, it.end, it.incomplete) })
+    }
+    val delivery = dao.delivery()
+    suspend fun ingest(batch: SleepBatch) = db.withTransaction {
+        for (s in batch.segments) {
+            dao.insertSegment(SegmentRow(s.start, s.end, s.incomplete))
+            if (!s.incomplete) dao.markComplete(s.start, s.end)
+        }
+        val cutoff = batch.received - SAMPLE_RETENTION_MS
+        dao.insertSamples(batch.samples.filter { it.timestamp >= cutoff })
+        dao.pruneSamples(cutoff)
+        val previous = dao.readDelivery()
+        dao.writeDelivery(DeliveryRow(received = maxOf(batch.received, previous?.received ?: 0),
+            lastNotDetected = if (batch.notDetected) maxOf(batch.received, previous?.lastNotDetected ?: 0) else previous?.lastNotDetected,
+            lastInvalid = if (batch.invalid) maxOf(batch.received, previous?.lastInvalid ?: 0) else previous?.lastInvalid))
+    }
+    companion object { const val SAMPLE_RETENTION_MS = 30L * 24 * 60 * 60 * 1000 }
 }
