@@ -50,6 +50,21 @@ class SleepStoreTest {
             assertEquals(entry.id, store.journal.first().entries.single().id)
         } finally { db.close() }
     }
+    @Test fun phoneEvidenceCanBeAcceptedAndDoesNotReappear() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Room.inMemoryDatabaseBuilder(context, SomniaDatabase::class.java).build()
+        try {
+            val store = SleepStore(db)
+            val now = System.currentTimeMillis()
+            val candidate = SleepCandidate(now - 7200000, now - 3600000, 0, CandidateSource.PHONE_INACTIVITY)
+            store.replacePhoneEvidence(now - 10800000, now, listOf(candidate))
+            assertEquals(listOf(candidate), store.journal.first().candidates)
+            store.apply(JournalCommand.Accept(candidate))
+            store.replacePhoneEvidence(now - 10800000, now, listOf(candidate))
+            assertTrue(store.journal.first().candidates.isEmpty())
+            assertEquals(ManualSource.ACCEPTED, store.journal.first().entries.single().source)
+        } finally { db.close() }
+    }
     @Test fun migratesExistingSqliteHistoryWithoutDeletion() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val name = "somnia-migration-test.db"
@@ -60,7 +75,7 @@ class SleepStoreTest {
             legacy.version = 1
         }
         val db = Room.databaseBuilder(context, SomniaDatabase::class.java, name)
-            .addMigrations(SomniaDatabase.MIGRATION_1_2, SomniaDatabase.MIGRATION_2_3).build()
+            .addMigrations(SomniaDatabase.MIGRATION_1_2, SomniaDatabase.MIGRATION_2_3, SomniaDatabase.MIGRATION_3_4).build()
         try {
             val entry = SleepStore(db).journal.first().entries.single()
             assertEquals(SleepInterval(1000, 2000), entry.interval)
