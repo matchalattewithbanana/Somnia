@@ -34,6 +34,9 @@ data class SuppressedRow(val start: Long, val end: Long)
 @Entity(tableName = "phone_intervals", primaryKeys = ["start", "end"])
 data class PhoneIntervalRow(val start: Long, val end: Long)
 
+@Entity(tableName = "history_boundary")
+data class HistoryBoundary(@PrimaryKey val id: Int = 1, val cutoff: Long)
+
 @Dao
 interface SleepDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
@@ -72,9 +75,25 @@ interface SleepDao {
     suspend fun replacePhoneWindow(from: Long)
     @Query("DELETE FROM phone_intervals WHERE end < :cutoff")
     suspend fun prunePhoneIntervals(cutoff: Long)
+    @Query("SELECT cutoff FROM history_boundary WHERE id=1")
+    suspend fun historyCutoff(): Long?
+    @Upsert
+    suspend fun setHistoryBoundary(row: HistoryBoundary)
+    @Query("DELETE FROM sessions")
+    suspend fun clearSegments()
+    @Query("DELETE FROM samples")
+    suspend fun clearSamples()
+    @Query("DELETE FROM diagnostics")
+    suspend fun clearDiagnostics()
+    @Query("DELETE FROM manual_sessions")
+    suspend fun clearManual()
+    @Query("DELETE FROM suppressed_intervals")
+    suspend fun clearSuppressed()
+    @Query("DELETE FROM phone_intervals")
+    suspend fun clearPhone()
 }
-@Database(entities = [SegmentRow::class, SampleRow::class, DeliveryRow::class, ManualRow::class, SuppressedRow::class, PhoneIntervalRow::class],
-    version = 4, exportSchema = true)
+@Database(entities = [SegmentRow::class, SampleRow::class, DeliveryRow::class, ManualRow::class, SuppressedRow::class, PhoneIntervalRow::class, HistoryBoundary::class],
+    version = 5, exportSchema = true)
 abstract class SomniaDatabase : RoomDatabase() {
     abstract fun sleepDao(): SleepDao
     companion object {
@@ -97,10 +116,15 @@ abstract class SomniaDatabase : RoomDatabase() {
                 db.execSQL("CREATE TABLE IF NOT EXISTS phone_intervals (start INTEGER NOT NULL, end INTEGER NOT NULL, PRIMARY KEY(start,end))")
             }
         }
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS history_boundary (id INTEGER NOT NULL PRIMARY KEY, cutoff INTEGER NOT NULL)")
+            }
+        }
         @Volatile private var instance: SomniaDatabase? = null
         fun get(context: Context): SomniaDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, SomniaDatabase::class.java, "somnia.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { instance = it }
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build().also { instance = it }
         }
     }
 }
@@ -167,19 +191,60 @@ class SleepStore(private val db: SomniaDatabase) {
             }
         }
     }
+    suspend fun exportJournal(): List<JournalEntry> = db.withTransaction { readJournal().entries }
+
+    suspend fun importJournal(records: List<PortableRecord>): ImportPlan = db.withTransaction {
+        val before = readJournal()
+        val plan = planImport(records, before.entries, System.currentTimeMillis())
+        for (record in plan.additions) {
+            val (start, end) = record.interval
+            if (record.source == null) {
+                dao.insertSegment(SegmentRow(start, end, record.incomplete))
+                if (!record.incomplete) dao.markComplete(start, end)
+            } else {
+                dao.saveManual(ManualRow(UUID.randomUUID().toString(), start, end, record.source.name))
+            }
+        }
+        // Never silently displace a local record or restore an estimate hidden
+        // by a previous user decision. Throwing rolls the entire import back.
+        val after = readJournal().entries
+        val afterIntervals = after.map { it.interval }.toSet()
+        require(before.entries.all { it.interval in afterIntervals } &&
+            plan.additions.all { it.interval in afterIntervals }) {
+            "Import conflicts with retained evidence or a previous removal. No changes saved."
+        }
+        plan
+    }
+
+    suspend fun clearHistory() = db.withTransaction {
+        val cutoff = maxOf(System.currentTimeMillis(), dao.historyCutoff() ?: 0)
+        dao.setHistoryBoundary(HistoryBoundary(cutoff = cutoff))
+        dao.clearSegments()
+        dao.clearSamples()
+        dao.clearDiagnostics()
+        dao.clearManual()
+        dao.clearSuppressed()
+        dao.clearPhone()
+    }
+
     suspend fun replacePhoneEvidence(from: Long, now: Long, candidates: List<SleepCandidate>) = db.withTransaction {
-        dao.replacePhoneWindow(from)
-        dao.insertPhoneIntervals(candidates.filter { it.start >= from && it.end <= now }
+        val cutoff = dao.historyCutoff() ?: 0
+        if (now <= cutoff) return@withTransaction
+        val lower = maxOf(from, cutoff)
+        dao.replacePhoneWindow(lower)
+        dao.insertPhoneIntervals(candidates.filter { it.start >= lower && it.end <= now }
             .map { PhoneIntervalRow(it.start, it.end) })
         dao.prunePhoneIntervals(now - SAMPLE_RETENTION_MS)
     }
     val delivery = dao.delivery()
     suspend fun ingest(batch: SleepBatch) = db.withTransaction {
-        for (s in batch.segments) {
+        val boundary = dao.historyCutoff() ?: 0
+        if (batch.received <= boundary) return@withTransaction
+        for (s in batch.segments.filter { it.start >= boundary }) {
             dao.insertSegment(SegmentRow(s.start, s.end, s.incomplete))
             if (!s.incomplete) dao.markComplete(s.start, s.end)
         }
-        val cutoff = batch.received - SAMPLE_RETENTION_MS
+        val cutoff = maxOf(boundary, batch.received - SAMPLE_RETENTION_MS)
         dao.insertSamples(batch.samples.filter { it.timestamp >= cutoff })
         dao.pruneSamples(cutoff)
         val previous = dao.readDelivery()
