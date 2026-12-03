@@ -12,7 +12,9 @@
 - [ ] Validate recovery and permission changes on device
 - [x] Retain and deterministically select non-overlapping estimates
 - [ ] Validate conflict policy against real data; implement manual resolution
-- [ ] Add session editing, deletion, and export
+- [x] Implement manual entry, editing, removal from journal and candidate review
+- [ ] Verify v3 migration and replay protection on Android
+- [ ] Add physical data erasure, suppression management, merge/split and export
 
 ## Phase 2 — Experience
 Material 3 Expressive, journal, charts, widgets, light/dark personalization, Health Connect.
@@ -22,7 +24,8 @@ Material 3 Expressive, journal, charts, widgets, light/dark personalization, Hea
 - [x] Add conservative candidate inference and separate review projection
 - [x] Write inference regression tests; standalone Kotlin harness passed
 - [ ] Validate Android integration and real-world nap/false-positive performance
-- [ ] Add persistent manual feedback, adaptive calibration and phone-use evidence
+- [x] Implement persistent acceptance, correction and dismissal
+- [ ] Add adaptive calibration and phone-use evidence
 - [ ] Consider a non-Google adapter; never infer REM/deep sleep from phone inactivity.
 
 ## Phase 4 — Validation
