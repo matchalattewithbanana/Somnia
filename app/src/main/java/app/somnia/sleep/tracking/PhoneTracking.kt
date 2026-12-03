@@ -87,7 +87,8 @@ object PhoneTracking {
 
 class PhoneScanWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = try {
-        if (PhoneTracking.scan(applicationContext)) Result.success() else Result.retry()
+        if (PhoneTracking.scan(applicationContext)) Result.success()
+        else if (runAttemptCount < 3) Result.retry() else Result.failure()
     } catch (e: kotlinx.coroutines.CancellationException) { throw e }
     catch (_: Exception) { if (runAttemptCount < 3) Result.retry() else Result.failure() }
 }
