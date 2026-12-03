@@ -17,7 +17,9 @@
 - [ ] Add physical data erasure, suppression management, merge/split and export
 
 ## Phase 2 — Experience
-Material 3 Expressive, journal, charts, widgets, light/dark personalization, Health Connect.
+- [x] Add calendar-day statistics, configurable goals and observed schedule summaries
+- [ ] Add heatmaps, richer charts and Material 3 Expressive navigation
+- [ ] Add widgets, appearance customization and Health Connect.
 
 ## Phase 3 — Detection
 - [x] Retain classification samples with ingestion-time pruning
@@ -25,7 +27,8 @@ Material 3 Expressive, journal, charts, widgets, light/dark personalization, Hea
 - [x] Write inference regression tests; standalone Kotlin harness passed
 - [ ] Validate Android integration and real-world nap/false-positive performance
 - [x] Implement persistent acceptance, correction and dismissal
-- [ ] Add adaptive calibration and phone-use evidence
+- [x] Add descriptive sleep-pattern summaries from recorded main episodes
+- [ ] Add adaptive detector calibration and richer phone-use evidence
 - [x] Implement opt-in phone-only inactivity suggestions using Android usage events
 - [ ] Verify v4 migration, usage permission, scheduling and real-world false positives
 - [ ] Never infer REM/deep sleep from phone inactivity.
