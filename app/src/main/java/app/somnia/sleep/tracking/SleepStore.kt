@@ -31,6 +31,9 @@ data class ManualRow(@PrimaryKey val id: String, val start: Long, val end: Long,
 @Entity(tableName = "suppressed_intervals", primaryKeys = ["start", "end"])
 data class SuppressedRow(val start: Long, val end: Long)
 
+@Entity(tableName = "phone_intervals", primaryKeys = ["start", "end"])
+data class PhoneIntervalRow(val start: Long, val end: Long)
+
 @Dao
 interface SleepDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
@@ -61,9 +64,17 @@ interface SleepDao {
     suspend fun deleteManual(id: String)
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun suppress(row: SuppressedRow)
+    @Query("SELECT * FROM phone_intervals ORDER BY start ASC")
+    suspend fun phoneIntervals(): List<PhoneIntervalRow>
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertPhoneIntervals(rows: List<PhoneIntervalRow>)
+    @Query("DELETE FROM phone_intervals WHERE start >= :from")
+    suspend fun replacePhoneWindow(from: Long)
+    @Query("DELETE FROM phone_intervals WHERE end < :cutoff")
+    suspend fun prunePhoneIntervals(cutoff: Long)
 }
-@Database(entities = [SegmentRow::class, SampleRow::class, DeliveryRow::class, ManualRow::class, SuppressedRow::class],
-    version = 3, exportSchema = true)
+@Database(entities = [SegmentRow::class, SampleRow::class, DeliveryRow::class, ManualRow::class, SuppressedRow::class, PhoneIntervalRow::class],
+    version = 4, exportSchema = true)
 abstract class SomniaDatabase : RoomDatabase() {
     abstract fun sleepDao(): SleepDao
     companion object {
@@ -81,10 +92,15 @@ abstract class SomniaDatabase : RoomDatabase() {
                 db.execSQL("CREATE TABLE IF NOT EXISTS suppressed_intervals (start INTEGER NOT NULL, end INTEGER NOT NULL, PRIMARY KEY(start,end))")
             }
         }
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS phone_intervals (start INTEGER NOT NULL, end INTEGER NOT NULL, PRIMARY KEY(start,end))")
+            }
+        }
         @Volatile private var instance: SomniaDatabase? = null
         fun get(context: Context): SomniaDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, SomniaDatabase::class.java, "somnia.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { instance = it }
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { instance = it }
         }
     }
 }
@@ -96,14 +112,15 @@ class SleepStore(private val db: SomniaDatabase) {
     private val dao = db.sleepDao()
     // Read all inputs in one transaction so a user action cannot appear half applied.
     val journal: Flow<JournalSnapshot> = db.invalidationTracker
-        .createFlow("sessions", "samples", "manual_sessions", "suppressed_intervals")
+        .createFlow("sessions", "samples", "manual_sessions", "suppressed_intervals", "phone_intervals")
         .map { db.withTransaction { readJournal() } }.flowOn(Dispatchers.Default)
 
     private suspend fun readJournal(): JournalSnapshot = projectJournal(
         dao.readSegments().map { SleepSession(it.start, it.end, it.incomplete) },
         dao.samples().map { ConfidenceSample(it.timestamp, it.confidence) },
         dao.manualRows().map { it.domain() },
-        dao.suppressedRows().map { SleepInterval(it.start, it.end) }
+        dao.suppressedRows().map { SleepInterval(it.start, it.end) },
+        dao.phoneIntervals().map { SleepCandidate(it.start, it.end, 0, CandidateSource.PHONE_INACTIVITY) }
     )
 
     /** User decisions are durable, atomic, and checked against current evidence. */
@@ -149,6 +166,12 @@ class SleepStore(private val db: SomniaDatabase) {
                 suppress(command.candidate.interval())
             }
         }
+    }
+    suspend fun replacePhoneEvidence(from: Long, now: Long, candidates: List<SleepCandidate>) = db.withTransaction {
+        dao.replacePhoneWindow(from)
+        dao.insertPhoneIntervals(candidates.filter { it.start >= from && it.end <= now }
+            .map { PhoneIntervalRow(it.start, it.end) })
+        dao.prunePhoneIntervals(now - SAMPLE_RETENTION_MS)
     }
     val delivery = dao.delivery()
     suspend fun ingest(batch: SleepBatch) = db.withTransaction {
