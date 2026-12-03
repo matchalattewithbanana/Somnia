@@ -33,10 +33,11 @@ class MainActivity : ComponentActivity() {
                 val tracking by SleepTracking.state.collectAsStateWithLifecycle()
                 val history by store.history.collectAsStateWithLifecycle(ReconciledHistory(emptyList(), 0))
                 val delivery by store.delivery.collectAsStateWithLifecycle(null)
+                val candidates by store.candidates.collectAsStateWithLifecycle(emptyList())
                 val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
                     if (granted) SleepTracking.setEnabled(applicationContext, true)
                 }
-                JournalScreen(tracking, history, delivery, onEnable = {
+                JournalScreen(tracking, history, delivery, candidates, onEnable = {
                     if (SleepTracking.permitted(this)) SleepTracking.setEnabled(applicationContext, true)
                     else permission.launch(Manifest.permission.ACTIVITY_RECOGNITION)
                 }, onDisable = { SleepTracking.setEnabled(applicationContext, false) })
@@ -47,7 +48,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun JournalScreen(tracking: TrackingState, history: ReconciledHistory, delivery: DeliveryRow?,
-    onEnable: () -> Unit, onDisable: () -> Unit) {
+    candidates: List<SleepCandidate>, onEnable: () -> Unit, onDisable: () -> Unit) {
     val date = DateTimeFormatter.ofPattern("MMM d, HH:mm").withZone(ZoneId.systemDefault())
     Scaffold { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(20.dp),
@@ -78,6 +79,22 @@ private fun JournalScreen(tracking: TrackingState, history: ReconciledHistory, d
                         Text(delivery?.let { "Last event: ${date.format(Instant.ofEpochMilli(it.received))}" } ?: "No events received yet")
                         delivery?.lastNotDetected?.let { Text("Last no-detection report: ${date.format(Instant.ofEpochMilli(it))}") }
                         delivery?.lastInvalid?.let { Text("Last invalid evidence: ${date.format(Instant.ofEpochMilli(it))}") }
+                    }
+                }
+            }
+            if (candidates.isNotEmpty()) {
+                item {
+                    Text("Possible sleep", style = MaterialTheme.typography.titleLarge)
+                    Text("Experimental estimates, not included in your sleep totals.")
+                }
+                items(candidates.sortedByDescending { it.end }, key = { "candidate:${it.start}:${it.end}" }) { candidate ->
+                    OutlinedCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(16.dp)) {
+                            val minutes = candidate.durationMillis / 60000
+                            Text(if (candidate.shortEpisode) "Possible short sleep / nap" else "Possible sleep")
+                            Text("${minutes / 60}h ${minutes % 60}m")
+                            Text("${date.format(Instant.ofEpochMilli(candidate.start))} — ${date.format(Instant.ofEpochMilli(candidate.end))}")
+                        }
                     }
                 }
             }
