@@ -14,7 +14,9 @@
 - [ ] Validate conflict policy against real data; implement manual resolution
 - [x] Implement manual entry, editing, removal from journal and candidate review
 - [ ] Verify v3 migration and replay protection on Android
-- [ ] Add physical data erasure, suppression management, merge/split and export
+- [x] Implement JSON journal backup/restore, CSV export and logical full-history reset
+- [ ] Verify v5 migration, file picker and reset replay protection on Android
+- [ ] Add suppression management, per-record erasure, merge/split and complete archive backup
 
 ## Phase 2 — Experience
 - [x] Add calendar-day statistics, configurable goals and observed schedule summaries
