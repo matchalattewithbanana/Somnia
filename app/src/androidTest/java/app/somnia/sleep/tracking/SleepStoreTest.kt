@@ -29,6 +29,25 @@ class SleepStoreTest {
             assertEquals(now, store.delivery.first()!!.lastNotDetected!!)
         } finally { db.close() }
     }
+    @Test fun removalSurvivesReplayedAndRevisedEvidence() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Room.inMemoryDatabaseBuilder(context, SomniaDatabase::class.java).build()
+        try {
+            val store = SleepStore(db)
+            val now = System.currentTimeMillis()
+            val s = SleepSession(now - 10000, now - 1000, false)
+            val batch = SleepBatch(listOf(s), emptyList(), false, false, now)
+            store.ingest(batch)
+            store.apply(JournalCommand.Delete(store.journal.first().entries.single()))
+            store.ingest(batch.copy(segments = listOf(s, s.copy(start = s.start - 500))))
+            assertTrue(store.journal.first().entries.isEmpty())
+            assertEquals(2, db.sleepDao().readSegments().size)
+            store.apply(JournalCommand.Add(SleepInterval(s.start, s.end)))
+            val entry = store.journal.first().entries.single()
+            store.apply(JournalCommand.Edit(entry, SleepInterval(s.start, s.end - 100)))
+            assertEquals(entry.id, store.journal.first().entries.single().id)
+        } finally { db.close() }
+    }
     @Test fun migratesExistingSqliteHistoryWithoutDeletion() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val name = "somnia-migration-test.db"
@@ -39,7 +58,7 @@ class SleepStoreTest {
             legacy.version = 1
         }
         val db = Room.databaseBuilder(context, SomniaDatabase::class.java, name)
-            .addMigrations(SomniaDatabase.MIGRATION_1_2).build()
+            .addMigrations(SomniaDatabase.MIGRATION_1_2, SomniaDatabase.MIGRATION_2_3).build()
         try {
             assertEquals(listOf(SleepSession(1000, 2000, true)), SleepStore(db).history.first().sessions)
         } finally { db.close(); context.deleteDatabase(name) }
