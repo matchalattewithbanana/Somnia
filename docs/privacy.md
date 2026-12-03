@@ -5,3 +5,6 @@ Somnia uses Android activity recognition permission to receive estimated sleep s
 
 ## Optional phone activity tracking
 With explicit opt-in and Android Usage Access, Somnia queries recent screen activity and startup/shutdown events to derive possible sleep intervals. App names, activity names and content are not retained. Derived inactivity intervals are stored locally and pruned after 30 days during collection. Disabling stops new collection, but does not erase prior suggestions. See [phone-only tracking](phone-tracking.md).
+
+
+Personal sleep goals are stored locally in app preferences. Statistics and typical sleep times are derived on-device from the current journal; unaccepted candidates are excluded. No statistics are uploaded by Somnia.
