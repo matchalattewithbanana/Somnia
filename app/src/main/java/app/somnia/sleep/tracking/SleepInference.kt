@@ -2,7 +2,9 @@ package app.somnia.sleep.tracking
 
 /** Classification evidence is not a physiological measurement. */
 data class ConfidenceSample(val timestamp: Long, val confidence: Int)
-data class SleepCandidate(val start: Long, val end: Long, val highSamples: Int) {
+enum class CandidateSource { CLASSIFICATION, PHONE_INACTIVITY }
+data class SleepCandidate(val start: Long, val end: Long, val highSamples: Int,
+    val source: CandidateSource = CandidateSource.CLASSIFICATION) {
     val durationMillis: Long get() = end - start
     val shortEpisode: Boolean get() = durationMillis < 3 * HOUR_MS
 }
