@@ -65,6 +65,50 @@ class SleepStoreTest {
             assertEquals(ManualSource.ACCEPTED, store.journal.first().entries.single().source)
         } finally { db.close() }
     }
+    @Test fun resetRejectsOldEvidenceAndAllowsExplicitRestore() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Room.inMemoryDatabaseBuilder(context, SomniaDatabase::class.java).build()
+        try {
+            val store = SleepStore(db)
+            val now = System.currentTimeMillis()
+            val segment = SleepSession(now - 7200000, now - 3600000, false)
+            val sample = SampleRow(now - 1000, 90, 1, 2)
+            val batch = SleepBatch(listOf(segment), listOf(sample), false, false, now)
+            store.ingest(batch)
+            val records = store.exportJournal().map { PortableRecord(it.interval, it.source, it.incomplete) }
+            store.clearHistory()
+            store.ingest(batch.copy(received = System.currentTimeMillis() + 1))
+            store.replacePhoneEvidence(now - 10800000, System.currentTimeMillis() + 1,
+                listOf(SleepCandidate(segment.start, segment.end, 0, CandidateSource.PHONE_INACTIVITY)))
+            assertTrue(store.exportJournal().isEmpty())
+            assertTrue(db.sleepDao().samples().isEmpty())
+            assertTrue(db.sleepDao().phoneIntervals().isEmpty())
+            assertEquals(1, store.importJournal(records).additions.size)
+            assertEquals(1, store.importJournal(records).duplicates)
+            assertEquals(records.single().interval, store.exportJournal().single().interval)
+        } finally { db.close() }
+    }
+    @Test fun backupRoundTripAndConflictRollback() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Room.inMemoryDatabaseBuilder(context, SomniaDatabase::class.java).build()
+        try {
+            val store = SleepStore(db)
+            val now = System.currentTimeMillis()
+            val original = SleepInterval(now - 7200000, now - 3600000)
+            store.apply(JournalCommand.Add(original))
+            val json = JournalBackupCodec.encode(store.exportJournal())
+            val rows = JournalBackupCodec.decode(json.byteInputStream())
+            assertEquals(listOf(PortableRecord(original, ManualSource.MANUAL, false)), rows)
+            assertEquals(1, store.importJournal(rows).duplicates)
+            val newRecord = PortableRecord(SleepInterval(now - 18000000, now - 14400000), ManualSource.MANUAL, false)
+            val conflict = PortableRecord(SleepInterval(original.start - 1000, original.end), null, false)
+            try {
+                store.importJournal(listOf(newRecord, conflict))
+                fail("Conflicting import should fail")
+            } catch (_: IllegalArgumentException) { }
+            assertEquals(original, store.exportJournal().single().interval)
+        } finally { db.close() }
+    }
     @Test fun migratesExistingSqliteHistoryWithoutDeletion() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val name = "somnia-migration-test.db"
@@ -75,7 +119,7 @@ class SleepStoreTest {
             legacy.version = 1
         }
         val db = Room.databaseBuilder(context, SomniaDatabase::class.java, name)
-            .addMigrations(SomniaDatabase.MIGRATION_1_2, SomniaDatabase.MIGRATION_2_3, SomniaDatabase.MIGRATION_3_4).build()
+            .addMigrations(SomniaDatabase.MIGRATION_1_2, SomniaDatabase.MIGRATION_2_3, SomniaDatabase.MIGRATION_3_4, SomniaDatabase.MIGRATION_4_5).build()
         try {
             val entry = SleepStore(db).journal.first().entries.single()
             assertEquals(SleepInterval(1000, 2000), entry.interval)
