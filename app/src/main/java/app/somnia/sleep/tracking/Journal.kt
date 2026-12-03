@@ -13,15 +13,23 @@ private fun SleepSession.interval() = SleepInterval(start, end)
 fun SleepCandidate.interval() = SleepInterval(start, end)
 
 fun projectJournal(provider: List<SleepSession>, samples: List<ConfidenceSample>,
-    manual: List<ManualSession>, suppressed: List<SleepInterval>): JournalSnapshot {
+    manual: List<ManualSession>, suppressed: List<SleepInterval>,
+    phone: List<SleepCandidate> = emptyList()): JournalSnapshot {
     val blockers = suppressed + manual.map { it.interval }
     val visible = provider.filterNot { row -> blockers.any { it.overlaps(row.interval()) } }
     val reconciled = reconcileSessions(visible)
     val entries = reconciled.sessions.map {
         JournalEntry("provider:${it.start}:${it.end}", it.interval(), null, it.incomplete)
     } + manual.map { JournalEntry(it.id, it.interval, it.source) }
-    val candidates = uncoveredCandidates(inferSleepCandidates(samples), provider)
+    val classified = uncoveredCandidates(inferSleepCandidates(samples), provider)
         .filterNot { candidate -> blockers.any { it.overlaps(candidate.interval()) } }
+    val phoneBlockers = blockers + provider.map { it.interval() } + classified.map { it.interval() }
+    val fallback = mutableListOf<SleepCandidate>()
+    for (candidate in phone.sortedWith(compareBy<SleepCandidate> { it.start }.thenBy { it.end })) {
+        if (phoneBlockers.none { it.overlaps(candidate.interval()) } &&
+            fallback.none { it.interval().overlaps(candidate.interval()) }) fallback.add(candidate)
+    }
+    val candidates = classified + fallback
     return JournalSnapshot(entries.sortedByDescending { it.interval.end }, candidates, reconciled.conflictingEstimates)
 }
 
