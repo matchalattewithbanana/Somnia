@@ -1,8 +1,17 @@
 # Somnia
 
-A privacy-first automatic sleep logger for Android.
+Privacy-first automatic sleep logging for Android.
 
-Early development — not yet a validated sleep tracker. Somnia records estimated sleep, not medical measurements. No accounts or cloud storage are required.
+Somnia estimates sleep using the Google Play services Sleep API. It stores records on-device, requires no account, and does not claim to measure sleep stages.
 
-## Development
-See [the roadmap](docs/roadmap.md) for implementation and validation milestones.
+## Build
+Open in Android Studio with JDK 17, Android SDK 35 and Gradle 8.11.1. With Gradle installed, run:
+```sh
+gradle :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+```
+A manually triggered GitHub Actions verification workflow is also provided. No release is published.
+
+## Current scope
+Opt-in automatic session logging, local persistence, exact-event deduplication, registration recovery after reboot, and a basic history UI. Google Play services is required. Sleep estimates may arrive hours after waking; no live or nap detection is claimed yet.
+
+See [roadmap](docs/roadmap.md) and [privacy](docs/privacy.md).
