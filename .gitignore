@@ -6,3 +6,6 @@ local.properties
 *.jks
 *.keystore
 .DS_Store
+
+/site/
+/node_modules/
