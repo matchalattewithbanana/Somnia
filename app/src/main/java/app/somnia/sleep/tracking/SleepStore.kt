@@ -41,8 +41,6 @@ interface SleepDao {
     suspend fun insertSamples(rows: List<SampleRow>)
     @Query("DELETE FROM samples WHERE timestamp < :cutoff")
     suspend fun pruneSamples(cutoff: Long)
-    @Query("SELECT * FROM sessions ORDER BY end_ms DESC")
-    fun segments(): Flow<List<SegmentRow>>
     @Query("SELECT * FROM diagnostics WHERE id=1")
     fun delivery(): Flow<DeliveryRow?>
     @Query("SELECT * FROM diagnostics WHERE id=1")
@@ -96,9 +94,6 @@ data class SleepBatch(val segments: List<SleepSession>, val samples: List<Sample
 class SleepStore(private val db: SomniaDatabase) {
     constructor(context: Context) : this(SomniaDatabase.get(context))
     private val dao = db.sleepDao()
-    val history: Flow<ReconciledHistory> = dao.segments().map { rows ->
-        reconcileSessions(rows.map { SleepSession(it.start, it.end, it.incomplete) })
-    }
     // Read all inputs in one transaction so a user action cannot appear half applied.
     val journal: Flow<JournalSnapshot> = db.invalidationTracker
         .createFlow("sessions", "samples", "manual_sessions", "suppressed_intervals")
