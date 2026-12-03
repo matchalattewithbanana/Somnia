@@ -38,7 +38,8 @@ fun inferSleepCandidates(input: List<ConfidenceSample>): List<SleepCandidate> {
             if (sample.confidence >= HIGH) run = Episode(t, t)
             continue
         }
-        if (t - active.start > MAX_EPISODE || t - active.lastHigh > MAX_GAP) {
+        if (t - active.start > MAX_EPISODE || (t - active.lastHigh > MAX_GAP &&
+            !(sample.confidence <= LOW && active.firstLow != null && t - active.firstLow!! <= MAX_GAP))) {
             run = if (sample.confidence >= HIGH) Episode(t, t) else null
             continue
         }
