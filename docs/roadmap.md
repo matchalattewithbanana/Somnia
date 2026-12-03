@@ -5,10 +5,13 @@
 - [x] Basic validation, exact-event deduplication and overlap rejection
 - [x] Reboot/app-update registration attempt and basic diagnostics
 - [ ] Compile, lint and execute unit tests
-- [ ] Add Gradle wrapper, CI verification, Room migrations and durable event ingestion
+- [x] Implement Room migration and transactional event ingestion
+- [ ] Verify exported schema, Gradle wrapper and CI
 - [ ] Test process death, reboot, permission revocation, force-stop, no Play services and OEM power restrictions
-- [ ] Add subscription retry and better recovery diagnostics
-- [ ] Reconcile overlapping revisions instead of rejecting them
+- [x] Implement serialized subscription operations, retry and delivery diagnostics
+- [ ] Validate recovery and permission changes on device
+- [x] Retain and deterministically select non-overlapping estimates
+- [ ] Validate conflict policy against real data; implement manual resolution
 - [ ] Add session editing, deletion, and export
 
 ## Phase 2 — Experience
