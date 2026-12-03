@@ -26,7 +26,9 @@ Material 3 Expressive, journal, charts, widgets, light/dark personalization, Hea
 - [ ] Validate Android integration and real-world nap/false-positive performance
 - [x] Implement persistent acceptance, correction and dismissal
 - [ ] Add adaptive calibration and phone-use evidence
-- [ ] Consider a non-Google adapter; never infer REM/deep sleep from phone inactivity.
+- [x] Implement opt-in phone-only inactivity suggestions using Android usage events
+- [ ] Verify v4 migration, usage permission, scheduling and real-world false positives
+- [ ] Never infer REM/deep sleep from phone inactivity.
 
 ## Phase 4 — Validation
 Compare estimated times against voluntary logs on real devices; report errors, gaps and battery usage. No accuracy claims before validation.
