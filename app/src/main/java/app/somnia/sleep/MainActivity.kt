@@ -1,6 +1,8 @@
 package app.somnia.sleep
 
 import android.Manifest
+import android.content.Intent
+import android.provider.Settings
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -22,10 +24,13 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 class MainActivity : ComponentActivity() {
+    private var phoneState by mutableStateOf(PhoneTrackingState(false, false, 0))
     private val store by lazy { SleepStore(applicationContext) }
     override fun onResume() {
         super.onResume()
         SleepTracking.refresh(applicationContext)
+        phoneState = PhoneTracking.state(applicationContext)
+        PhoneTracking.refresh(applicationContext)
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -59,6 +64,19 @@ class MainActivity : ComponentActivity() {
                     if (SleepTracking.permitted(this)) SleepTracking.setEnabled(applicationContext, true)
                     else permission.launch(Manifest.permission.ACTIVITY_RECOGNITION)
                 }, onDisable = { SleepTracking.setEnabled(applicationContext, false) },
+                    phoneState = phoneState, onPhoneToggle = { enabled ->
+                        scope.launch {
+                            try {
+                                PhoneTracking.setEnabled(applicationContext, enabled)
+                                phoneState = PhoneTracking.state(applicationContext)
+                                if (enabled && !phoneState.permitted) startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                            } catch (e: CancellationException) { throw e }
+                            catch (_: Exception) { failure = "Could not update phone activity tracking." }
+                        }
+                    }, onPhonePermission = {
+                        try { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
+                        catch (_: Exception) { failure = "Usage access settings are unavailable." }
+                    },
                     onAdd = {
                         editing = null
                         val end = System.currentTimeMillis() / 60000 * 60000
@@ -95,6 +113,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun JournalScreen(tracking: TrackingState, journal: JournalSnapshot, delivery: DeliveryRow?,
     busy: Boolean, onEnable: () -> Unit, onDisable: () -> Unit,
+    phoneState: PhoneTrackingState, onPhoneToggle: (Boolean) -> Unit, onPhonePermission: () -> Unit,
     onAdd: () -> Unit, onEdit: (JournalEntry) -> Unit, onCommand: (JournalCommand) -> Unit) {
     val candidates = journal.candidates
     val date = DateTimeFormatter.ofPattern("MMM d, HH:mm").withZone(ZoneId.systemDefault())
@@ -131,6 +150,24 @@ private fun JournalScreen(tracking: TrackingState, journal: JournalSnapshot, del
                     }
                 }
             }
+            item {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Phone-only tracking", style = MaterialTheme.typography.titleMedium)
+                        Text("Optional. Uses screen-on/off times from Android usage access, without storing app names. Inactivity is not proof of sleep.")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(if (phoneState.enabled) "Enabled" else "Disabled")
+                            Switch(checked = phoneState.enabled, onCheckedChange = onPhoneToggle)
+                        }
+                        if (phoneState.enabled && !phoneState.permitted) {
+                            Text("Usage access required")
+                            TextButton(onClick = onPhonePermission) { Text("Open settings") }
+                        } else if (phoneState.enabled) {
+                            Text("Background scans are approximate. Past suggestions remain when disabled.")
+                        }
+                    }
+                }
+            }
             if (candidates.isNotEmpty()) {
                 item {
                     Text("Possible sleep", style = MaterialTheme.typography.titleLarge)
@@ -140,7 +177,7 @@ private fun JournalScreen(tracking: TrackingState, journal: JournalSnapshot, del
                     OutlinedCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(16.dp)) {
                             val minutes = candidate.durationMillis / 60000
-                            Text(if (candidate.shortEpisode) "Possible short sleep / nap" else "Possible sleep")
+                            Text(if (candidate.source == CandidateSource.PHONE_INACTIVITY) "Phone inactivity · possible sleep" else if (candidate.shortEpisode) "Possible short sleep / nap" else "Possible sleep")
                             Text("${minutes / 60}h ${minutes % 60}m")
                             Text("${date.format(Instant.ofEpochMilli(candidate.start))} — ${date.format(Instant.ofEpochMilli(candidate.end))}")
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
