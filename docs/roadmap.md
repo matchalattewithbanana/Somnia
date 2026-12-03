@@ -18,7 +18,12 @@
 Material 3 Expressive, journal, charts, widgets, light/dark personalization, Health Connect.
 
 ## Phase 3 — Detection
-Persist classification samples with bounded retention, build a tested state machine for naps and irregular schedules, allow manual feedback. Never infer REM/deep sleep from phone inactivity.
+- [x] Retain classification samples with ingestion-time pruning
+- [x] Add conservative candidate inference and separate review projection
+- [x] Write inference regression tests; standalone Kotlin harness passed
+- [ ] Validate Android integration and real-world nap/false-positive performance
+- [ ] Add persistent manual feedback, adaptive calibration and phone-use evidence
+- [ ] Consider a non-Google adapter; never infer REM/deep sleep from phone inactivity.
 
 ## Phase 4 — Validation
 Compare estimated times against voluntary logs on real devices; report errors, gaps and battery usage. No accuracy claims before validation.
