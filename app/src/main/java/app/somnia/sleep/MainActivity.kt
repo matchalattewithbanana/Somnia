@@ -51,8 +51,11 @@ class MainActivity : ComponentActivity() {
                 val preferences = remember { getSharedPreferences("journal_display", MODE_PRIVATE) }
                 var goalMinutes by remember { mutableIntStateOf(preferences.getInt("goal_minutes", 480).coerceIn(240, 720)) }
                 var showStatistics by rememberSaveable { mutableStateOf(false) }
+                var showData by rememberSaveable { mutableStateOf(false) }
                 BackHandler(enabled = showStatistics) { showStatistics = false }
-                if (showStatistics) {
+                if (showData) {
+                    DataScreen(store, onBack = { showData = false })
+                } else if (showStatistics) {
                     LaunchedEffect(journal.entries) {
                         while (true) {
                             reportNow = System.currentTimeMillis()
@@ -101,7 +104,7 @@ class MainActivity : ComponentActivity() {
                         try { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
                         catch (_: Exception) { failure = "Usage access settings are unavailable." }
                     },
-                    onStatistics = {
+                    onData = { showData = true }, onStatistics = {
                         reportNow = System.currentTimeMillis()
                         reportZone = ZoneId.systemDefault()
                         showStatistics = true
@@ -143,7 +146,7 @@ class MainActivity : ComponentActivity() {
 private fun JournalScreen(tracking: TrackingState, journal: JournalSnapshot, delivery: DeliveryRow?,
     busy: Boolean, onEnable: () -> Unit, onDisable: () -> Unit,
     phoneState: PhoneTrackingState, onPhoneToggle: (Boolean) -> Unit, onPhonePermission: () -> Unit,
-    onStatistics: () -> Unit, onAdd: () -> Unit, onEdit: (JournalEntry) -> Unit, onCommand: (JournalCommand) -> Unit) {
+    onData: () -> Unit, onStatistics: () -> Unit, onAdd: () -> Unit, onEdit: (JournalEntry) -> Unit, onCommand: (JournalCommand) -> Unit) {
     val candidates = journal.candidates
     val date = DateTimeFormatter.ofPattern("MMM d, HH:mm").withZone(ZoneId.systemDefault())
     Scaffold { padding ->
@@ -156,6 +159,7 @@ private fun JournalScreen(tracking: TrackingState, journal: JournalSnapshot, del
                     Button(enabled = !busy, onClick = onAdd) { Text("Add sleep") }
                     OutlinedButton(enabled = !busy, onClick = onStatistics) { Text("Statistics") }
                 }
+                TextButton(enabled = !busy, onClick = onData) { Text("Data & privacy") }
             }
             item {
                 Card(Modifier.fillMaxWidth()) {
