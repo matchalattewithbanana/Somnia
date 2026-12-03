@@ -23,7 +23,8 @@ object SleepTracking {
     const val ACTION = "app.somnia.sleep.SLEEP_EVENT"
     private const val WORK = "somnia.subscription.recovery"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val mutex = Mutex()
+    private val providerMutex = Mutex()
+    private val intentMutex = Mutex()
     private val mutableState = MutableStateFlow(TrackingState(false, TrackingPhase.OFF))
     val state = mutableState.asStateFlow()
     private fun prefs(context: Context) = context.getSharedPreferences("tracking", Context.MODE_PRIVATE)
@@ -37,7 +38,7 @@ object SleepTracking {
     fun refresh(context: Context) {
         val app = context.applicationContext
         scope.launch {
-            mutex.withLock {
+            intentMutex.withLock {
                 val p = prefs(app)
                 val desired = p.getBoolean("enabled", false)
                 if (desired && !permitted(app)) mutableState.value = TrackingState(true, TrackingPhase.NEEDS_PERMISSION)
@@ -52,7 +53,7 @@ object SleepTracking {
     fun setEnabled(context: Context, enabled: Boolean) {
         val app = context.applicationContext
         scope.launch {
-            mutex.withLock {
+            intentMutex.withLock {
                 val saved = withContext(Dispatchers.IO) {
                     prefs(app).edit().putBoolean("enabled", enabled).putBoolean("cleanup", !enabled).commit()
                 }
@@ -80,7 +81,7 @@ object SleepTracking {
 
     // A canceled worker waiter cannot release the mutex while a provider task is pending.
     suspend fun reconcile(context: Context): Boolean = scope.async {
-        mutex.withLock {
+        providerMutex.withLock {
             val app = context.applicationContext
             val p = prefs(app)
             val enabled = p.getBoolean("enabled", false)
@@ -94,14 +95,25 @@ object SleepTracking {
                 if (enabled) client.requestSleepSegmentUpdates(callback(app), SleepSegmentRequest.getDefaultSleepSegmentRequest()).await()
                 else {
                     client.removeSleepSegmentUpdates(callback(app)).await()
-                    check(withContext(Dispatchers.IO) { p.edit().putBoolean("cleanup", false).commit() })
                 }
-                mutableState.value = TrackingState(enabled, if (enabled) TrackingPhase.REGISTERED else TrackingPhase.OFF)
+                intentMutex.withLock {
+                    // A user can opt out while the external operation is pending.
+                    // A queued worker reconciles any newer intent.
+                    if (p.getBoolean("enabled", false) == enabled) {
+                        if (!enabled) check(withContext(Dispatchers.IO) { p.edit().putBoolean("cleanup", false).commit() })
+                        mutableState.value = TrackingState(enabled, if (enabled) TrackingPhase.REGISTERED else TrackingPhase.OFF)
+                    }
+                }
                 true
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) {
-                mutableState.value = TrackingState(enabled, TrackingPhase.ERROR)
-                false
+                intentMutex.withLock {
+                    if (p.getBoolean("enabled", false) != enabled) true
+                    else {
+                        mutableState.value = TrackingState(enabled, TrackingPhase.ERROR)
+                        false
+                    }
+                }
             }
         }
     }.await()
